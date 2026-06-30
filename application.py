@@ -72,11 +72,35 @@ class MouseSimulatorApp:
         
         # 当前模式实例
         self.current_mode_instance = None
-        
+
+        # 暂停状态（由板载按键 toggle：暂停时不移动鼠标，LED 白色常亮）
+        self.paused = False
+        self._pause_prev_brightness = None
+
         # 打印启动信息
         print("=== Mouse Movement Simulator ===")
         print("Starting mouse movement simulation...")
         print("================================")
+
+    def toggle_pause(self):
+        """切换暂停/恢复（由板载按键触发）"""
+        self.paused = not self.paused
+        if self.paused:
+            # 暂停：记录当前亮度，LED 切白色常亮指示暂停态
+            self._pause_prev_brightness = self.pixels.brightness
+            self.pixels.brightness = 0.3
+            self.pixels.fill((255, 255, 255))
+            self.pixels.show()
+            print("[Pause] Mouse movement paused")
+        else:
+            # 恢复：还原亮度，让 led_controller 在下次 update 取回模式色
+            if self._pause_prev_brightness is not None:
+                self.pixels.brightness = self._pause_prev_brightness
+                self._pause_prev_brightness = None
+            # 强制颜色过渡回当前模式色
+            if self.context.current_mode:
+                self.led_controller.set_next_color(self.context.current_mode)
+            print("[Pause] Mouse movement resumed")
     
     def start_next_mode(self, mode_name=None, use_transition=False):
         """启动下一个模式"""
@@ -106,7 +130,11 @@ class MouseSimulatorApp:
     def update(self):
         """更新应用状态"""
         current_time = time.monotonic()
-        
+
+        # 暂停态：不移动鼠标，仅维持暂停指示（LED 白色常亮），直接返回
+        if self.paused:
+            return
+
         # 更新性能统计
         self.perf_stats.record_loop()
         self.perf_stats.update_memory_stats()
@@ -207,22 +235,45 @@ class MouseSimulatorApp:
             if time.monotonic() - self.context.breathing_start_time >= self.context.breathing_duration:
                 self.context.breathing_active = False
     
-    def run(self):
-        """运行主循环"""
+    def run(self, pause_button=None, debounce=0.2):
+        """运行主循环
+
+        pause_button: 可选的 digitalio DigitalInOut（如板载 G0/BOOT），
+                      每次按下（下降沿）toggle 暂停/恢复鼠标移动。
+        debounce:     按键消抖时间（秒），默认 0.2s。
+        """
         try:
             # 启动第一个模式
             self.start_next_mode()
-            
+
             # 主事件循环
             last_update_time = time.monotonic()
-            
+            prev_pressed = False       # 上一次按键电平（边沿检测）
+            last_edge_time = 0.0       # 最近一次电平翻转时刻（消抖）
+            toggle_consumed = False    # 本次按下是否已触发过 toggle
+
             while True:
                 current_time = time.monotonic()
-                
+
+                # 按键轮询：下降沿（松开→按下）消抖稳定后 toggle 一次，松开后重新装填
+                if pause_button is not None:
+                    pressed = not pause_button.value  # 板载按钮按下为低电平
+                    if pressed != prev_pressed:
+                        prev_pressed = pressed
+                        last_edge_time = current_time
+                        if not pressed:
+                            toggle_consumed = False  # 松开后允许下一次按下触发
+                    elif (pressed and
+                          not toggle_consumed and
+                          current_time - last_edge_time >= debounce):
+                        self.toggle_pause()
+                        toggle_consumed = True
+
                 # 限制更新频率，避免过度占用CPU
                 if current_time - last_update_time >= UPDATE_INTERVAL:
                     last_update_time = current_time
                     self.update()
+
         
         except KeyboardInterrupt:
             # 用户中断（Ctrl+C），正常退出

@@ -7,6 +7,7 @@ import time
 import usb_hid
 import random
 import math
+import digitalio
 from adafruit_hid.mouse import Mouse
 import board
 import neopixel
@@ -55,8 +56,14 @@ def main():
             pixels=pixels,
             enable_performance_stats=ENABLE_PERFORMANCE_STATS
         )
-        
-        app.run()
+
+        # 板载 G0/BOOT 按键：运行中短按切换 暂停/恢复 鼠标移动
+        # （注意：上电时按住 G0 会进下载模式，仅在正常运行后短按才作为暂停键）
+        pause_button = digitalio.DigitalInOut(board.BUTTON)
+        pause_button.direction = digitalio.Direction.INPUT
+        pause_button.pull = digitalio.Pull.UP
+
+        app.run(pause_button=pause_button)
     
     except ZeroDivisionError as e:
         if pixels is not None:
